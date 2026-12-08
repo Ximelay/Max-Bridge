@@ -1,0 +1,147 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and package macOS app
+        shell: bash
+        env:
+          ASSET: MAX_Bridge-macos-${{ matrix.arch }}.zip
+        run: |
+          bash build/build.sh
+          app='build/MAX Bridge.app'
+          codesign --verify --strict "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "$ASSET"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MAX_Bridge-macos-${{ matrix.arch }}.zip
+          path: MAX_Bridge-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            machine: '0x8664'
+          - runner: windows-11-arm
+            arch: arm64
+            machine: '0xaa64'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.arch }}
+
+      - name: Build Windows executable
+        shell: cmd
+        run: call build\build-windows.cmd --ci
+
+      - name: Verify architecture and name Windows asset
+        shell: pwsh
+        env:
+          PE_MACHINE: ${{ matrix.machine }}
+          ASSET: MAX_Bridge-windows-${{ matrix.arch }}.exe
+        run: |
+          $exe = Get-Item -LiteralPath 'build\dist\MAX_Bridge.exe'
+          $bytes = [IO.File]::ReadAllBytes($exe.FullName)
+          $offset = [BitConverter]::ToInt32($bytes, 0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes, $offset + 4)
+          if ($machine -ne [Convert]::ToUInt16($env:PE_MACHINE.Substring(2), 16)) {
+            throw ('Unexpected Windows executable architecture 0x{0:x4}' -f $machine)
+          }
+          Copy-Item -LiteralPath $exe.FullName -Destination $env:ASSET
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MAX_Bridge-windows-${{ matrix.arch }}.exe
+          path: MAX_Bridge-windows-${{ matrix.arch }}.exe
+          if-no-files-found: error
+          archive: false
+          overwrite: true
+
+  release:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: MAX_Bridge-*
+          path: release-assets
+          merge-multiple: true
+          skip-decompress: true
+
+      - name: Publish release with all four builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(
+            release-assets/MAX_Bridge-macos-arm64.zip
+            release-assets/MAX_Bridge-macos-x64.zip
+            release-assets/MAX_Bridge-windows-arm64.exe
+            release-assets/MAX_Bridge-windows-x64.exe
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -s "$asset" ]]; then
+              echo "Missing release asset $asset" >&2
+              exit 1
+            fi
+          done
+
+          release_state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          case "$release_state" in
+            false)
+              echo "Release $GITHUB_REF_NAME is already published."
+              ;;
+            true)
+              gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+              gh release edit "$GITHUB_REF_NAME" --draft=false
+              ;;
+            *)
+              gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag \
+                --title "MAX Bridge $GITHUB_REF_NAME" --generate-notes
+              ;;
+          esac

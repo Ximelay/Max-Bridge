@@ -23,6 +23,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>MAX Bridge принимает уведомления из виртуальной машины Parallels.</string>
+    <string>MAX Bridge принимает уведомления из виртуальной машины по локальной сети.</string>
 </dict>
 </plist>

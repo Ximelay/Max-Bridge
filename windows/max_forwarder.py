@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 
 DB = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db")
 URL = "http://10.211.55.2:8765/"   # адрес Mac в сети Parallels
+RECEIVER_FILE = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "MAX Bridge" / "receiver.txt"
 TOKEN = "kmlB3AgeTZwGzI07xA8-G4IKKxtMcdWN"
 # Уведомление пересылается, если строка из MATCH найдена в имени приложения
 # или в подписи сайта, либо строка из MATCH_RAW — где угодно в уведомлении
@@ -46,21 +47,56 @@ def rows(after):
         con.close()
 
 
+def connection_settings_file():
+    RECEIVER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with RECEIVER_FILE.open("x", encoding="utf-8") as settings:
+            settings.write(f"{URL}\n")
+    except FileExistsError:
+        pass
+    return RECEIVER_FILE
+
+
+def receiver_url():
+    try:
+        address = RECEIVER_FILE.read_text(encoding="utf-8-sig").strip()
+    except FileNotFoundError:
+        return URL
+    except (OSError, UnicodeError) as error:
+        raise OSError(f"Не удалось прочитать адрес приёмника из файла {RECEIVER_FILE}.") from error
+
+    try:
+        endpoint = urlsplit(address)
+        if (endpoint.scheme == "http" and endpoint.hostname and endpoint.port != 0
+                and endpoint.username is None and endpoint.path in ("", "/")
+                and not (endpoint.query or endpoint.fragment)
+                and address.isascii()
+                and all(char.isprintable() and not char.isspace() for char in address)):
+            return address
+    except ValueError:
+        pass
+    raise OSError("Укажите в файле настроек адрес приёмника в формате http://IPv4:8765/.")
+
+
 def send(title, body):
+    url = receiver_url()
     data = json.dumps({"title": title, "body": body}).encode()
     req = urllib.request.Request(
-        URL, data, {"X-Token": TOKEN, "Content-Type": "application/json"}
+        url, data, {"X-Token": TOKEN, "Content-Type": "application/json"}
     )
-    with urllib.request.urlopen(req, timeout=3):
-        pass
+    try:
+        with urllib.request.urlopen(req, timeout=3):
+            pass
+    except OSError as error:
+        raise ConnectionError(describe_send_error(error, url)) from error
 
 
 def send_test():
     send("MAX", "Test: notifications from Windows work")
 
 
-def describe_send_error(error):
-    endpoint = urlsplit(URL).netloc
+def describe_send_error(error, url):
+    endpoint = urlsplit(url).netloc
     if isinstance(error, HTTPError):
         if error.code == 403:
             return (f"Приёмник на Mac ({endpoint}) отклонил запрос. "
@@ -168,7 +204,7 @@ def main():
         try:
             send_test()
         except OSError as error:
-            print(describe_send_error(error), file=sys.stderr)
+            print(error, file=sys.stderr)
             return 1
         print("Отправлено. Проверьте баннер на Mac.")
         return

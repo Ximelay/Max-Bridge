@@ -1,5 +1,7 @@
 @echo off
 setlocal
+set "CI_MODE="
+if /I "%~1"=="--ci" set "CI_MODE=1"
 pushd "%~dp0.." || goto :directory_error
 
 for %%F in ("windows\MAX_Bridge.pyw" "windows\max_forwarder.py" "icons\AppIcon.ico") do (
@@ -13,11 +15,11 @@ set "BUILD_DIR=%CD%\build\.windows-build"
 set "BUILD_PYTHON=%BUILD_DIR%\venv\Scripts\python.exe"
 if not exist "%BUILD_PYTHON%" (
     echo Preparing the Python build environment...
-    py -c "import venv" >nul 2>&1
+    python -c "import venv" >nul 2>&1
     if errorlevel 1 (
-        python -m venv "%BUILD_DIR%\venv" || goto :failed
-    ) else (
         py -m venv "%BUILD_DIR%\venv" || goto :failed
+    ) else (
+        python -m venv "%BUILD_DIR%\venv" || goto :failed
     )
 )
 
@@ -33,17 +35,17 @@ echo Building MAX_Bridge...
 echo.
 echo Ready: "%CD%\build\dist\MAX_Bridge.exe"
 popd
-pause
+if not defined CI_MODE pause
 exit /b 0
 
 :failed
 echo.
 echo Build failed. See the error above.
 popd
-pause
+if not defined CI_MODE pause
 exit /b 1
 
 :directory_error
 echo Could not open the project folder.
-pause
+if not defined CI_MODE pause
 exit /b 1

@@ -1,6 +1,7 @@
 """Windows tray launcher for the MAX notification forwarder."""
 
 import ctypes as ct
+import os
 import sys
 import winreg
 from ctypes import wintypes as wt
@@ -24,7 +25,7 @@ NIN_SELECT = 0x0400
 NIN_KEYSELECT = 0x0401
 NIM_ADD, NIM_MODIFY, NIM_DELETE, NIM_SETFOCUS, NIM_SETVERSION = range(5)
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_SHOWTIP = 0x01, 0x02, 0x04, 0x80
-MENU_TEST, MENU_STARTUP, MENU_EXIT = 1, 2, 3
+MENU_TEST, MENU_STARTUP, MENU_EXIT, MENU_RECEIVER = 1, 2, 3, 4
 MB_ICONERROR, MB_ICONINFORMATION, MB_SETFOREGROUND = 0x10, 0x40, 0x10000
 IMAGE_ICON, LR_LOADFROMFILE = 1, 0x0010
 SM_CXSMICON, SM_CYSMICON = 49, 50
@@ -250,6 +251,7 @@ class Tray:
             append_menu(menu, mf_separator, 0, None)
             test_label = "Проверка связи с Mac…" if self.testing else "Отправить тест на Mac"
             append_menu(menu, mf_grayed if self.testing else 0, MENU_TEST, test_label)
+            append_menu(menu, 0, MENU_RECEIVER, "Адрес приёмника…")
             try:
                 startup_flags = mf_checked if starts_at_login() else 0
             except OSError:
@@ -266,6 +268,12 @@ class Tray:
         if selected == MENU_TEST and not self.testing:
             self.testing = True
             Thread(target=self.send_test, daemon=True).start()
+        elif selected == MENU_RECEIVER:
+            try:
+                os.startfile(max_forwarder.connection_settings_file())
+            except OSError as error:
+                message_box(window, f"Не удалось открыть настройки адреса.\n\n{error}", APP_NAME,
+                            MB_ICONERROR | MB_SETFOREGROUND)
         elif selected == MENU_STARTUP:
             try:
                 set_startup(not starts_at_login())
@@ -279,7 +287,7 @@ class Tray:
         try:
             max_forwarder.send_test()
         except OSError as error:
-            self.post_result("test_error", max_forwarder.describe_send_error(error))
+            self.post_result("test_error", str(error))
         else:
             self.post_result("test_ok", "Отправлено. Проверьте баннер на Mac.")
 

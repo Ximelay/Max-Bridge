@@ -5,10 +5,11 @@
 import Cocoa
 import Network
 import ServiceManagement
+import UniformTypeIdentifiers
 import UserNotifications
 
-// Настройки. Адрес и токен должны совпадать с max_forwarder.py.
-let bindHost = "10.211.55.2"        // адрес Mac в сети Parallels
+// Значения по умолчанию для Parallels. Адрес можно изменить в меню.
+let defaultBindHost = "10.211.55.2"
 let bindPort: UInt16 = 8765
 let token = "kmlB3AgeTZwGzI07xA8-G4IKKxtMcdWN"
 let parallelsBundleID = "com.parallels.desktop.console"
@@ -58,8 +59,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let pauseItem = NSMenuItem(title: "Не беспокоить", action: nil, keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Запускать при входе", action: nil, keyEquivalent: "")
     private var listener: NWListener?
+    private var listenerRetry: Task<Void, Never>?
     private var paused = false
     private var focusRequestedAt: Date?
+    private var bindHost: String {
+        UserDefaults.standard.string(forKey: "bindHost") ?? defaultBindHost
+    }
+    private var virtualizationBundleID: String {
+        UserDefaults.standard.string(forKey: "virtualizationBundleID") ?? parallelsBundleID
+    }
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.timeStyle = .short
@@ -89,6 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         loginItem.action = #selector(toggleLogin)
         loginItem.target = self
         menu.addItem(loginItem)
+
+        menu.addItem(.separator())
+        let addressItem = NSMenuItem(title: "Адрес приёмника…", action: #selector(changeBindHost),
+                                     keyEquivalent: "")
+        addressItem.target = self
+        menu.addItem(addressItem)
+        let virtualizationItem = NSMenuItem(title: "Приложение виртуализации…",
+                                            action: #selector(chooseVirtualizationApp), keyEquivalent: "")
+        virtualizationItem.target = self
+        menu.addItem(virtualizationItem)
 
         menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "Выход", action: #selector(quit), keyEquivalent: "q")
@@ -163,30 +181,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         alert.runModal()
     }
 
-    // MARK: Открыть MAX
+    // MARK: Настройки виртуальной машины
 
-    /// Выводит Parallels на передний план и просит Windows показать окно MAX.
+    @objc private func changeBindHost() {
+        let alert = NSAlert()
+        alert.messageText = "Адрес приёмника"
+        alert.informativeText = "Укажите IPv4-адрес Mac в сети виртуальной машины."
+        alert.addButton(withTitle: "Сохранить")
+        alert.addButton(withTitle: "Отмена")
+        let field = NSTextField(string: bindHost)
+        field.frame.size = NSSize(width: 260, height: field.intrinsicContentSize.height)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let address = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let ip = IPv4Address(address), ip != IPv4Address.any else {
+            showAlert("Укажите конкретный IPv4-адрес Mac, например \(defaultBindHost).")
+            return
+        }
+        guard address != bindHost else { return }
+        UserDefaults.standard.set(address, forKey: "bindHost")
+        listener?.cancel()
+        listener = nil
+        startListener()
+    }
+
+    @objc private func chooseVirtualizationApp() {
+        let panel = NSOpenPanel()
+        panel.title = "Приложение виртуализации"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.prompt = "Выбрать"
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let id = Bundle(url: url)?.bundleIdentifier else {
+            showAlert("Не удалось определить идентификатор выбранного приложения.")
+            return
+        }
+        UserDefaults.standard.set(id, forKey: "virtualizationBundleID")
+    }
+
+    /// Показывает приложение виртуализации и отмечает запрос на открытие MAX.
     @objc private func openMax() {
         focusRequestedAt = Date()
         setIcon(unread: false)
 
-        // Parallels уже запущен: просто выводим его окна вперёд. Повторное «открытие»
-        // приложения через NSWorkspace показывает Control Center вместо виртуалки.
-        if let parallels = NSRunningApplication.runningApplications(withBundleIdentifier: parallelsBundleID).first {
+        // Активируем уже запущенное приложение, чтобы не открывать окно менеджера ВМ.
+        if let app = NSRunningApplication.runningApplications(withBundleIdentifier: virtualizationBundleID).first {
             if #available(macOS 14.0, *) {
                 // В macOS 14+ чужое приложение можно активировать, только уступив ему фокус.
                 NSApp.activate()
-                NSApp.yieldActivation(to: parallels)
-                parallels.activate()
+                NSApp.yieldActivation(to: app)
+                app.activate()
             } else {
-                parallels.activate(options: [.activateIgnoringOtherApps])
+                app.activate(options: [.activateIgnoringOtherApps])
             }
             return
         }
 
-        // Parallels не запущен — запускаем его.
         let ws = NSWorkspace.shared
-        guard let url = ws.urlForApplication(withBundleIdentifier: parallelsBundleID) else { return }
+        guard let url = ws.urlForApplication(withBundleIdentifier: virtualizationBundleID) else {
+            showAlert("Укажите установленное приложение в меню «Приложение виртуализации…».")
+            return
+        }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         ws.openApplication(at: url, configuration: config, completionHandler: nil)
@@ -226,12 +285,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     // MARK: Сетевой приёмник
 
     private func startListener() {
+        listenerRetry?.cancel()
+        listenerRetry = nil
+        statusLine.title = "Подключаюсь к сети…"
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
         params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(bindHost),
                                                  port: NWEndpoint.Port(rawValue: bindPort)!)
         guard let l = try? NWListener(using: params) else {
-            statusLine.title = "Жду сеть Parallels — запустите Windows"
             retryLater()
             return
         }
@@ -251,8 +312,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         case .ready:
             statusLine.title = "Работает: \(bindHost):\(bindPort)"
         case .failed, .waiting:
-            // Сети Parallels нет, пока виртуалка выключена, — пробуем позже.
-            statusLine.title = "Жду сеть Parallels — запустите Windows"
             l.cancel()
             listener = nil
             retryLater()
@@ -262,9 +321,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func retryLater() {
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 15_000_000_000)
-            if self.listener == nil { self.startListener() }
+        statusLine.title = "Жду адрес \(bindHost):\(bindPort)"
+        listenerRetry?.cancel()
+        listenerRetry = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 15_000_000_000)
+            } catch {
+                return
+            }
+            if let self, self.listener == nil { self.startListener() }
         }
     }
 
