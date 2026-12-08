@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#ECEFF4"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+
+  <!-- тень и подложка в сетке значков macOS -->
+  <rect x="100" y="112" width="824" height="824" rx="185" fill="#000" opacity="0.22" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#000" stroke-opacity="0.06"/>
+
+  <g transform="translate(0,-22)" stroke-linejoin="round" stroke-linecap="round">
+    <!-- дальний пузырь — сообщение из Windows -->
+    <rect x="280" y="300" width="360" height="260" rx="118" fill="#F6F7F9" stroke="#C6CDD8" stroke-width="22"/>
+    <!-- ближний пузырь — уведомление на Mac -->
+    <path d="M474 420 H614 A130 130 0 0 1 744 550 V570 A130 130 0 0 1 614 700 H476 L376 766 L394 664 A130 130 0 0 1 344 570 V550 A130 130 0 0 1 474 420 Z"
+          fill="#FFFFFF" stroke="#8B95A7" stroke-width="24"/>
+    <circle cx="474" cy="560" r="21" fill="#8B95A7"/>
+    <circle cx="544" cy="560" r="21" fill="#8B95A7"/>
+    <circle cx="614" cy="560" r="21" fill="#8B95A7"/>
+  </g>
+</svg>
