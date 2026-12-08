@@ -95,9 +95,9 @@ Workflow [Build and release](.github/workflows/release.yml) собирает ч�
 | `MAX_Bridge-windows-arm64.exe` | Windows на ARM64 |
 | `MAX_Bridge-windows-x64.exe` | Windows на x64 |
 
-Для проверки откройте **Actions → Build and release → Run workflow**. Готовые файлы появятся в **Artifacts** выбранного запуска.
+Откройте **Actions → Build and release → Run workflow** и укажите в поле `release_tag` версию, например `v1.0.0`. GitHub создаст тег на коммите, из которого собраны файлы, и опубликует релиз. Для пробной сборки оставьте поле пустым. Файлы появятся в **Artifacts** выбранного запуска.
 
-Для публикации отметьте нужный коммит тегом `v*` и отправьте тег в GitHub. Например, для версии 1.0.0 выполните следующее.
+Публикация также запускается при отправке тега `v*` в GitHub. Например, для версии 1.0.0 выполните следующее.
 
 ```bash
 git tag -a v1.0.0 -m "MAX Bridge v1.0.0"

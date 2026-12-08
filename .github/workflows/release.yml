@@ -5,12 +5,17 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag (for example v1.0.0). Leave empty to build only.'
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.release_tag || github.ref_name }}
 
 jobs:
   macos:
@@ -99,12 +104,19 @@ jobs:
 
   release:
     name: Publish GitHub release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     needs: [macos, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           pattern: MAX_Bridge-*
@@ -117,7 +129,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          tag_ref="refs/tags/$RELEASE_TAG"
+          if [[ $RELEASE_TAG != v* ]] || ! git check-ref-format "$tag_ref"; then
+            echo "Enter a valid release tag beginning with v, for example v1.0.0." >&2
+            exit 1
+          fi
+
           assets=(
             release-assets/MAX_Bridge-macos-arm64.zip
             release-assets/MAX_Bridge-macos-x64.zip
@@ -131,17 +150,31 @@ jobs:
             fi
           done
 
-          release_state=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          build_commit=$(git rev-parse HEAD)
+          if git show-ref --verify --quiet "$tag_ref"; then
+            if [[ $(git rev-parse "$tag_ref^{commit}") != "$build_commit" ]]; then
+              echo "Tag $RELEASE_TAG points to a different commit. Choose another tag." >&2
+              exit 1
+            fi
+          elif [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            gh api --method POST "repos/$GH_REPO/git/refs" \
+              -f "ref=$tag_ref" -f "sha=$build_commit" >/dev/null
+          else
+            echo "Release tag $RELEASE_TAG is missing." >&2
+            exit 1
+          fi
+
+          release_state=$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
           case "$release_state" in
             false)
-              echo "Release $GITHUB_REF_NAME is already published."
+              echo "Release $RELEASE_TAG is already published."
               ;;
             true)
-              gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
-              gh release edit "$GITHUB_REF_NAME" --draft=false
+              gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+              gh release edit "$RELEASE_TAG" --draft=false --verify-tag
               ;;
             *)
-              gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag \
-                --title "MAX Bridge $GITHUB_REF_NAME" --generate-notes
+              gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag \
+                --title "MAX Bridge $RELEASE_TAG" --generate-notes
               ;;
           esac
